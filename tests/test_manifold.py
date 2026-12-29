@@ -113,3 +113,26 @@ def test_normalize():
     assert_transforms_close(
         jaxlie.manifold.normalize_all(container)["key"][0], container_valid["key"][0]
     )
+
+
+def test_pytree_manifold_ops():
+    T_a = sample_transform(jaxlie.SE3)
+    T_b = sample_transform(jaxlie.SE3)
+    tree_a = {"T": (T_a,), "x": jnp.array([1.0, 2.0])}
+    tree_b = {"T": (T_b,), "x": jnp.array([4.0, 6.0])}
+
+    zeros = jaxlie.manifold.zero_tangents(tree_a)
+    assert_arrays_close(zeros["T"][0], jnp.zeros(jaxlie.SE3.tangent_dim))
+    assert_arrays_close(zeros["x"], jnp.zeros(2))
+
+    delta = jaxlie.manifold.rminus(tree_a, tree_b)
+    assert_arrays_close(delta["x"], tree_a["x"] - tree_b["x"])
+    reconstructed = jaxlie.manifold.rplus(tree_a, delta)
+    assert_transforms_close(reconstructed["T"][0], tree_b["T"][0])
+    assert_arrays_close(reconstructed["x"], tree_a["x"] + delta["x"])
+
+    grads = jaxlie.manifold.grad(
+        lambda tree: (tree["T"][0].log() ** 2).sum() + (tree["x"] ** 2).sum()
+    )(tree_a)
+    assert grads["T"][0].shape == (jaxlie.SE3.tangent_dim,)
+    assert_arrays_close(grads["x"], 2.0 * tree_a["x"])
