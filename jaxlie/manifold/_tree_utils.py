@@ -1,8 +1,6 @@
-from typing import Any, Callable, List, TypeVar
+from typing import Any, Callable, TypeVar
 
 import jax
-import numpy as onp
-from jax._src.tree_util import _registry  # Dangerous!
 
 from .._base import MatrixLieGroup
 
@@ -47,35 +45,15 @@ def _map_group_trees(
     f_other_arrays: Callable,
     *tree_args,
 ) -> Any:
-    if isinstance(tree_args[0], MatrixLieGroup):
-        return f_lie_groups(*tree_args)
-    elif isinstance(tree_args[0], (jax.Array, onp.ndarray)):
-        return f_other_arrays(*tree_args)
-    else:
-        # Handle PyTrees recursively.
-        assert len(set(map(type, tree_args))) == 1
-        registry_entry = _registry[type(tree_args[0])]  # type: ignore
-
-        children: List[List[Any]] = []
-        metadata: List[Any] = []
-        for tree in tree_args:
-            childs, meta = registry_entry.to_iter(tree)
-            children.append(childs)
-            metadata.append(meta)
-
-        assert len(set(metadata)) == 1
-
-        return registry_entry.from_iter(
-            metadata[0],
-            [
-                _map_group_trees(
-                    f_lie_groups,
-                    f_other_arrays,
-                    *list(children[i][j] for i in range(len(children))),
-                )
-                for j in range(len(children[0]))
-            ],
-        )
+    return jax.tree_util.tree_map(
+        lambda *leaves: (
+            f_lie_groups(*leaves)
+            if isinstance(leaves[0], MatrixLieGroup)
+            else f_other_arrays(*leaves)
+        ),
+        *tree_args,
+        is_leaf=lambda x: isinstance(x, MatrixLieGroup),
+    )
 
 
 PytreeType = TypeVar("PytreeType")
