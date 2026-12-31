@@ -57,6 +57,30 @@ def test_jlog_accuracy(Group: Type[jaxlie.MatrixLieGroup], batch_axes: Tuple[int
     assert_arrays_close(result_analytical, result_autodiff, rtol=1e-5, atol=1e-5)
 
 
+def test_se3_jlog_small_rotations():
+    """Small rotations with translation exercise the off-diagonal Jacobian block."""
+    angles = jnp.array([0.0, 1e-6, 1e-4, 1e-3, 1e-2, 0.049, 0.051, 0.499, 0.501, 1.0])
+    poses = jaxlie.SE3.from_rotation_and_translation(
+        jaxlie.SO3.from_z_radians(angles), jnp.array([1.0, 0.0, 1.0])
+    )
+    reference = jax.vmap(autodiff_jlog)(poses)
+    for dtype, tol in ((jnp.float32, 1e-5), (jnp.float64, 1e-9)):
+        cast_poses = jaxlie.SE3(poses.parameters().astype(dtype))
+        result = jax.jit(analytical_jlog)(cast_poses)
+        assert_arrays_close(result, reference, rtol=tol, atol=tol)
+
+
+def test_se3_jlog_gradient_at_zero_rotation():
+    def entry(angle):
+        pose = jaxlie.SE3.from_rotation_and_translation(
+            jaxlie.SO3.from_z_radians(angle), jnp.array([1.0, 0.0, 0.0])
+        )
+        return pose.jlog()[0, 5]
+
+    # The x component of log(pose) is (angle/2) * cot(angle/2) = 1 - angle^2/12 + ...
+    assert_arrays_close(jax.grad(entry)(0.0), -1.0 / 6.0)
+
+
 @partial(general_group_test, max_examples=1)
 def test_jlog_runtime(Group: Type[jaxlie.MatrixLieGroup], batch_axes: Tuple[int, ...]):
     """Compare runtime of analytical jlog and autodiff jlog."""

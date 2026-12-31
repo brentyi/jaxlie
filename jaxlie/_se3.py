@@ -9,7 +9,7 @@ from typing_extensions import override
 
 from . import _base, hints
 from ._so3 import _SO3_jac_left as _SO3_V, SO3, _skew, _SO3_jac_left_inv as _SO3_V_inv
-from .utils import broadcast_leading_axes, get_epsilon, register_lie_group
+from .utils import broadcast_leading_axes, register_lie_group
 
 
 @register_lie_group(
@@ -152,20 +152,27 @@ class SE3(_base.SEBase[SO3]):
         jlog_so3 = rotation.jlog()
 
         w = rotation.log()
-        theta = jnp.linalg.norm(w, axis=-1)
         theta_squared = jnp.sum(jnp.square(w), axis=-1)
 
-        use_taylor = theta_squared < get_epsilon(theta.dtype)
-        theta_inv = cast(jax.Array, jnp.where(use_taylor, 1.0, 1.0 / theta))
-        theta_squared_inv = theta_inv**2
-        st, ct = jnp.sin(theta), jnp.cos(theta)
-        inv_2_2ct = jnp.where(use_taylor, 0.5, 1 / (2 * (1 - ct)))
-
-        # Use jnp.where for beta and beta_dot_over_theta.
-        beta = theta_squared_inv - st * theta_inv * inv_2_2ct
-        beta_dot_over_theta = (
-            -2 * theta_squared_inv**2
-            + (1 + st * theta_inv) * theta_squared_inv * inv_2_2ct
+        # Expand the coefficients to retain terms linear in w for nonzero
+        # translation. At these cutoffs the first omitted term in beta,
+        # theta^8 / 47900160, is below roundoff for the respective dtype.
+        cutoff = 0.5 if theta_squared.dtype == jnp.float32 else 0.05
+        use_taylor = theta_squared < cutoff**2
+        # Keep the inactive branch finite for reverse-mode autodiff at zero.
+        t2_safe = jnp.where(use_taylor, 1.0, theta_squared)
+        half_theta = 0.5 * jnp.sqrt(t2_safe)
+        t2 = theta_squared
+        beta = jnp.where(
+            use_taylor,
+            1 / 12 + t2 * (1 / 720 + t2 * (1 / 30240 + t2 / 1209600)),
+            (1.0 - half_theta / jnp.tan(half_theta)) / t2_safe,
+        )
+        # Differentiating beta gives beta'/theta = beta^2 + (1/4 - 3 beta)/theta^2.
+        beta_dot_over_theta = jnp.where(
+            use_taylor,
+            1 / 360 + t2 * (1 / 7560 + t2 * (1 / 201600 + t2 / 5987520)),
+            beta**2 + (0.25 - 3.0 * beta) / t2_safe,
         )
         wTp = jnp.sum(w * translation, axis=-1, keepdims=True)
         v3_tmp = (beta_dot_over_theta[..., None] * wTp) * w - (
@@ -180,17 +187,16 @@ class SE3(_base.SEBase[SO3]):
         C = C + 0.5 * _skew(translation)
 
         B = jnp.einsum("...ij,...jk->...ik", C, jlog_so3)
-        B_wh = jnp.where(use_taylor[..., None, None], 0.5 * _skew(translation), B)
-        assert B_wh.shape == jlog_so3.shape
+        assert B.shape == jlog_so3.shape
 
         jlog = (
-            jnp.zeros((*theta.shape, 6, 6))
+            jnp.zeros((*theta_squared.shape, 6, 6))
             .at[..., :3, :3]
             .set(jlog_so3)
             .at[..., 3:, 3:]
             .set(jlog_so3)
             .at[..., :3, 3:]
-            .set(B_wh)
+            .set(B)
         )
         return jlog
 
